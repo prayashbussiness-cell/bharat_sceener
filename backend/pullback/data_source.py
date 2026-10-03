@@ -31,7 +31,15 @@ def _host_fetch(symbol):
 def _yf_fetch(symbol):
     import yfinance as yf
     tk = symbol if symbol.endswith((".NS", ".BO")) else symbol + ".NS"
-    df = yf.Ticker(tk).history(period="3y", interval="1d", auto_adjust=False)
+    try:
+        df = yf.Ticker(tk).history(period="3y", interval="1d", auto_adjust=False)
+    except Exception as e:
+        # yfinance raises on malformed/empty responses (e.g. during Yahoo's
+        # crumb/rate-limit hiccups) instead of just returning an empty frame,
+        # so without this the whole request 500s on a single bad symbol.
+        # Treat it the same as "no data" - the caller already handles that.
+        log.warning("yfinance fetch failed for %s: %s", tk, e)
+        return None
     if df is None or df.empty:
         return None
     df = df.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
