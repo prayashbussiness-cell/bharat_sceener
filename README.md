@@ -347,3 +347,37 @@ call for this engine either.
 `technical` block with its filters and bucket weights.
 
 New env var: `SCREEN_UNIVERSE_TECHNICAL` (default `nifty250`).
+
+## Business Quality · Financial Health · Valuation screener (Nifty 250 only)
+
+A separate screener built from the *Stock Analysis & Screening Guide* PDF. Own engine (`backend/bqfv/`), own job
+state and cache (`data/last_result_bqfv.json`), mounted at `/api/bqfv/*`, UI in `static/bqfv.js`. It never shares
+scoring code with the other screeners (only the Nifty 250 loader and small parsing helpers from `engine_core.py`).
+
+**Flow** - Table 1 runs on every Nifty 250 stock -> stocks that pass go through Table 2 -> stocks that pass both are
+valued in Table 3. Each table is scored per stock (0-100) and sorted top to bottom.
+
+| Table | Stage | Criteria |
+|---|---|---|
+| 1 | Business Quality | P/E <20, ROIC >15%, D/E <1, EPS CAGR >10%, ROE >15%, EBIT margin >10%, gross margin >40% (+ sales CAGR >10%) |
+| 2 | Financial Health | the PDF's 15 advanced criteria (operating margin, S&M, R&D, D&A, interest cover, tax rate, profit margin, EPS trend, liquidity, D/E <0.9, preferred shares, retained earnings, buyback, FCF margin, capex intensity) (+ CFO/NI, FCF growth, current ratio) |
+| 3 | Valuation | P/E, PEG (<2), EV/EBITDA, P/B vs the stock's sector median in the scanned universe |
+
+**Scoring** (deterministic, no LLM): each criterion is weighted by the PDF's 1-10 usefulness rating; pass = full weight,
+fail = up to 50% partial credit by closeness, n/a = excluded and lowers the data-coverage factor. A stock passes a stage
+when >=70% (Table 1) / >=60% (Table 2) of the criteria with data pass and data coverage is >=60%; valuation passes at a
+score of 50. Banks/NBFCs skip leverage, margin and cash-flow ratios (the PDF says they do not translate). All cut-offs
+are env-tunable: `BQFV_T1_MIN_SHARE`, `BQFV_T2_MIN_SHARE`, `BQFV_T3_MIN_SCORE`, `BQFV_WORKERS`, `BQFV_CACHE_HOURS`.
+
+**Stock deep-dive** - `GET /api/bqfv/analyze/{symbol-or-name}?peers=A,B,C&index=^TICKER`. Accepts tickers, company names
+or brands (`Manforce` -> Mankind Pharma). Auto-picks 2-3 competitors, then compares month-by-month and cumulative 1M-6M
+moves against them and the sector index (Healthcare -> Nifty Healthcare/Pharma; falls back to Nifty 50/500), with risk
+(volatility, drawdown, return per risk), recent volume (5/20/90-day, up- vs down-day volume), news headlines, a stock-vs-index
+call and a YES/NO verdict from 8 explicit checks (Tables 1-3 must all pass, plus at least half of the market checks).
+
+Endpoints: `POST /api/bqfv/run`, `GET /api/bqfv/status`, `GET /api/bqfv/results`, `GET /api/bqfv/config`, `GET /api/bqfv/analyze/{q}`.
+Tests: `python -m pytest tests/test_bqfv.py` (no network needed).
+
+Caveats: fundamentals come from Yahoo (annual statements, usually 4 years, so "5-year" CAGRs are over 3-4 years); Yahoo can
+block cloud IPs, in which case the scan stops with a clear error instead of guessing. Sector index tickers on Yahoo vary - the
+page shows which one was actually used. News tone is a keyword heuristic. Screening output, not investment advice.
