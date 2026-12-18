@@ -34,6 +34,7 @@ from backend.engine_core import run_screen, BUCKET_WEIGHTS
 from backend.newflow_engine import run_newflow_screen
 from backend.technical_engine import run_technical_screen
 from backend.pullback.api import router as pullback_router
+from backend.bqfv.api import router as bqfv_router
 
 from backend.gemini_summary import generate_commentary
 
@@ -80,6 +81,10 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 # mounted at /api/pullback/*, separate from the MODES/job system above. See
 # backend/pullback/mount_snippet.py.
 app.include_router(pullback_router)
+
+# Business Quality / Financial Health / Valuation screener (Nifty 250, own engine, job state and
+# cache at data/last_result_bqfv.json) mounted at /api/bqfv/*. See backend/bqfv/.
+app.include_router(bqfv_router)
 
 # ---------------------------------------------------------------------------
 # In-memory job state (single worker process assumption - see README for
