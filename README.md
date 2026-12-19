@@ -381,3 +381,17 @@ Tests: `python -m pytest tests/test_bqfv.py` (no network needed).
 Caveats: fundamentals come from Yahoo (annual statements, usually 4 years, so "5-year" CAGRs are over 3-4 years); Yahoo can
 block cloud IPs, in which case the scan stops with a clear error instead of guessing. Sector index tickers on Yahoo vary - the
 page shows which one was actually used. News tone is a keyword heuristic. Screening output, not investment advice.
+
+## Momentum_vs_MeanReversion_Filter (Nifty 250 only)
+
+One panel, two separate strategies on the same Yahoo price download. Design and exact rules: `docs/Momentum_vs_MeanReversion_Filter_Design.pdf`
+(background spec: `docs/Momentum_vs_MeanReversion_Filter_Spec.pdf`). Code: `backend/mvmr/` (engine + API at `/api/mvmr/*`), UI: `static/mvmr.js`,
+shared downloader: `backend/prices.py`, tests: `tests/test_mvmr.py`.
+
+* **Table A - Momentum (12-1 rule), top 25:** return from 12 months ago to 1 month ago (the latest month is skipped), ranked across the universe, top bucket = top 10%, NEW/HOLD versus last month's saved list, plus a market crash-risk banner (GREEN/AMBER/RED) and a suggested exposure from a 12% volatility target.
+* **Table B - Mean Reversion, best 20:** 1M return in the bottom 10%, 20-day z-score <= -2, RSI(14) <= 30, with a news-gap guard (one-day fall >= 8% on >= 3x volume) and a liquidity guard. Full-signal stocks first, then the closest ones ("Signals met x/3"). Target = 20-day average, loss stop 8%, time stop 10 business days. Optional quality gate from the Business Quality screener.
+* Every row: current price and 1M, 2M, 3M, 4M, 5M, 6M, 1Y, 2Y, 3Y returns (switch to month-by-month moves; CSV download per table).
+* Tunable with env vars `MVMR_*` (see the design PDF). Run: `POST /api/mvmr/run`, poll `GET /api/mvmr/status`, read `GET /api/mvmr/results`.
+* Fix: the Table 3 deep-dive lost its index rows when Yahoo returned a one-ticker download with two-level columns; all downloads now go through `backend/prices.py`.
+* Not backtested and not tested against live Yahoo; screening output, not investment advice. On a free Render instance the NEW/HOLD memory file is lost on redeploy.
+

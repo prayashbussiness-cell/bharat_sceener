@@ -35,6 +35,7 @@ from backend.newflow_engine import run_newflow_screen
 from backend.technical_engine import run_technical_screen
 from backend.pullback.api import router as pullback_router
 from backend.bqfv.api import router as bqfv_router
+from backend.mvmr.api import router as mvmr_router
 
 from backend.gemini_summary import generate_commentary
 
@@ -85,6 +86,9 @@ app.include_router(pullback_router)
 # Business Quality / Financial Health / Valuation screener (Nifty 250, own engine, job state and
 # cache at data/last_result_bqfv.json) mounted at /api/bqfv/*. See backend/bqfv/.
 app.include_router(bqfv_router)
+
+# Momentum_vs_MeanReversion_Filter (Nifty 250; own engine, job state and cache) at /api/mvmr/*. See backend/mvmr/.
+app.include_router(mvmr_router)
 
 # ---------------------------------------------------------------------------
 # In-memory job state (single worker process assumption - see README for

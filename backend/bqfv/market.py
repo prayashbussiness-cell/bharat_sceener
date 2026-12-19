@@ -61,21 +61,10 @@ def resolve_symbol(q: str, universe_df: pd.DataFrame) -> tuple[str | None, str |
 
 
 def _download(tickers: list[str], period: str = "1y") -> dict[str, pd.DataFrame]:
-    import yfinance as yf
-    out = {}
-    if not tickers:
-        return out
-    data = yf.download(tickers, period=period, interval="1d", auto_adjust=True, group_by="ticker",
-                       threads=True, progress=False)
-    for t in tickers:
-        try:
-            d = data[t] if len(tickers) > 1 else data
-            d = d.dropna(subset=["Close"])
-            if len(d):
-                out[t] = d[["Close", "Volume"]].copy()
-        except Exception:
-            continue
-    return out
+    """Daily Close+Volume per ticker.  Delegates to the shared downloader, which handles the single-ticker
+    MultiIndex layout (the cause of 'index used: none available' in the first version)."""
+    from backend.prices import download_history
+    return download_history(tickers, period=period)
 
 
 def pick_index(candidates: list[tuple[str, str]], downloader=None) -> tuple[str | None, str | None, pd.DataFrame | None]:
