@@ -1,0 +1,4 @@
+# Copy this file to data/bank_asset_quality.csv (or set BANK_DATA_CSV) and fill the latest quarter's numbers from the bank's results
+# or from the exchange filing. Percent numbers: 2.1 means 2.1%. Lines starting with # are ignored. Banks you leave out are scored
+# without these four criteria (shown as "n/a" and excluded from the score, never counted as a fail).
+symbol,gnpa_pct,nnpa_pct,car_pct,nim_pct,as_of

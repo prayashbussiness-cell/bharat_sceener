@@ -36,7 +36,7 @@ def test_scoring_pass_fail_and_sort(monkeypatch):
              "CCC": good("CCC", roic=0.10, pe=25), "HDFCBANK": good("HDFCBANK", sector="Financial Services", de1=9, de2=9, int_cov=None,
                                                                     gross_margin=None, cfo_ni=None)}
     monkeypatch.setattr(E, "load_universe", lambda n: uni_df(list(table) + ["BAD"]))
-    res = E.run_bqfv(fetcher=fake_fetcher(table), log=lambda m: None)
+    res = E.run_bqfv(fetcher=fake_fetcher(table), log=lambda m: None, price_fetcher=lambda s: {})
     t1 = res["table1"]
     assert [r["score"] for r in t1] == sorted([r["score"] for r in t1], reverse=True) or t1[0]["pass"]
     passed = {r["symbol"] for r in t1 if r["pass"]}
@@ -164,7 +164,7 @@ def test_api_end_to_end(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "_CACHE", str(tmp_path / "r.json"))
     monkeypatch.setattr(api, "_uni", lambda: uni)
     monkeypatch.setattr(E, "load_universe", lambda n: uni)
-    monkeypatch.setattr(E, "run_bqfv", lambda u, log=print: real_run(u, log=log, fetcher=fake_fetcher(table)))
+    monkeypatch.setattr(E, "run_bqfv", lambda u, log=print: real_run(u, log=log, fetcher=fake_fetcher(table), price_fetcher=lambda s: {}))
     monkeypatch.setattr(E, "fetch_one", fake_fetcher(table))
     c = TestClient(main.app)
     api._worker()                                   # run the background job body synchronously
@@ -179,3 +179,146 @@ def test_api_end_to_end(monkeypatch, tmp_path):
     j = a.json()
     assert j["symbol"] == "MANKIND" and j["verdict"]["answer"] in ("YES", "NO") and "Mankind" in j["resolve_note"]
     assert c.get("/api/bqfv/analyze/NOTASTOCK").status_code == 404
+
+
+# ---------------- live price, sector fallback, banks ----------------
+def infoless(sym, **kw):
+    """What Yahoo returns when the info call is blocked: statements only, no sector/name/price/PE/PB."""
+    r = good(sym, sector="Unknown", industry="Unknown", name=sym, price=None, mcap_cr=None, pe=None, pb=None, ev_ebitda=None, peg=None)
+    r.update(eps0=10.0, shares=1e8, equity0=2e10, debt0=1e9, cash0=2e9, ebitda0=4e9)
+    r.update(kw)
+    return r
+
+
+def test_fill_meta_maps_nse_industry_and_flags_financials():
+    r = {"symbol": "HDFCBANK", "sector": "Unknown", "name": "HDFCBANK"}
+    E.fill_meta(r, "HDFC Bank", "Financial Services")
+    assert r["sector"] == "Financial Services" and r["name"] == "HDFC Bank" and r["fin_type"] == "lender"
+    r2 = {"symbol": "BSE", "sector": "Unknown"}
+    E.fill_meta(r2, "BSE Ltd", "Financial Services")
+    assert r2["fin_type"] == "asset_light"
+    r3 = {"symbol": "TCS", "sector": "Unknown"}
+    E.fill_meta(r3, "TCS", "Information Technology")
+    assert r3["sector"] == "Technology" and "fin_type" not in r3
+    r4 = {"symbol": "X", "sector": "Healthcare", "name": "Real Name"}                   # Yahoo values are kept when present
+    E.fill_meta(r4, "Other", "Capital Goods")
+    assert r4["sector"] == "Healthcare" and r4["name"] == "Real Name"
+
+
+def test_banks_skip_leverage_but_asset_light_financials_do_not():
+    bank = infoless("HDFCBANK", de1=12.0, de2=12.0)
+    E.fill_meta(bank, "HDFC Bank", "Financial Services")
+    assert next(r for r in E.score_table(bank, 1, E.Cfg())["rows"] if r["key"] == "de1")["status"] == "skip"
+    ex = infoless("BSE", de1=12.0, de2=12.0)
+    E.fill_meta(ex, "BSE", "Financial Services")
+    assert next(r for r in E.score_table(ex, 1, E.Cfg())["rows"] if r["key"] == "de1")["status"] == "fail"
+    med = E.sector_medians({f"S{i}": good(f"S{i}", sector="Financial Services") for i in range(6)})
+    v = E.valuation({**bank, "pe": 12, "pb": 2, "peg": 1.0, "ev_ebitda": 50}, med, E.Cfg())
+    assert next(r for r in v["rows"] if r["key"] == "ev_ebitda")["status"] == "skip"
+
+
+def test_apply_price_fills_valuation_from_statements():
+    r = infoless("ABC")
+    E.apply_price(r, {"price": 200.0, "change_pct": 1.5, "date": "2026-12-19"})
+    assert r["price"] == 200.0 and r["day_change_pct"] == 1.5 and r["price_date"] == "2026-12-19"
+    assert r["pe"] == pytest.approx(20.0) and r["pb"] == pytest.approx(200 / (2e10 / 1e8)) and r["mcap_cr"] == pytest.approx(2000.0)
+    assert r["ev_ebitda"] == pytest.approx((200 * 1e8 + 1e9 - 2e9) / 4e9) and r["peg"] == pytest.approx(20.0 / 18.0)
+    keep = infoless("DEF", pe=15.0)                      # a P/E supplied by Yahoo is not overwritten
+    E.apply_price(keep, {"price": 999.0})
+    assert keep["pe"] == 15.0
+    E.apply_price(infoless("GHI"), None)                 # no price -> untouched, no crash
+
+
+def test_fetch_prices_parses_latest_and_change():
+    f = series_px([100, 101, 103])
+    out = E.fetch_prices(["AAA", "MISSING"], downloader=lambda t, period="5d": {"AAA.NS": f})
+    assert out["AAA"]["price"] == 103.0 and out["AAA"]["change_pct"] == pytest.approx(1.98, abs=0.01) and "MISSING" not in out
+
+
+def series_px(vals):
+    idx = pd.bdate_range(end=pd.Timestamp("2026-12-18"), periods=len(vals))
+    return pd.DataFrame({"Close": vals, "Volume": [1.0] * len(vals)}, index=idx)
+
+
+def test_run_without_yahoo_info_still_gives_sector_price_and_valuation(monkeypatch):
+    table = {"RELIANCE": infoless("RELIANCE"), "HDFCBANK": infoless("HDFCBANK", de1=12.0, de2=12.0), "SUNPHARMA": infoless("SUNPHARMA"),
+             "CIPLA": infoless("CIPLA"), "LUPIN": infoless("LUPIN"), "ALKEM": infoless("ALKEM"), "ZYDUSLIFE": infoless("ZYDUSLIFE")}
+    uni = pd.DataFrame({"symbol": list(table), "name": [s.title() + " Ltd" for s in table],
+                        "nse_sector": ["Oil Gas & Consumable Fuels", "Financial Services"] + ["Healthcare"] * 5})
+    monkeypatch.setattr(E, "load_universe", lambda n: uni)
+    prices = {s: {"price": 100.0 + i, "change_pct": 0.5, "date": "2026-12-18"} for i, s in enumerate(table)}
+    res = E.run_bqfv(fetcher=fake_fetcher(table), log=lambda m: None, price_fetcher=lambda syms: prices)
+    row = {r["symbol"]: r for r in res["table1"]}
+    assert row["SUNPHARMA"]["sector"] == "Healthcare" and row["SUNPHARMA"]["price"] == 102.0 and row["SUNPHARMA"]["day_change_pct"] == 0.5
+    assert row["HDFCBANK"]["sector"] == "Financial Services" and row["HDFCBANK"]["name"] == "Hdfcbank Ltd"
+    assert row["HDFCBANK"]["pass"]                                   # leverage no longer fails a bank
+    assert res["prices_live"] == 7 and res["lookup"]["CIPLA"]["t3"]["rows"][0]["status"] != "na"   # P/E now computed from price
+    # the cached records stay raw (price is re-fetched on every run)
+    assert E._load_cache()["CIPLA"].get("price") is None
+
+
+def test_old_cache_version_is_refetched(monkeypatch):
+    E._save_cache({"X": {"symbol": "X", "_ts": __import__("time").time(), "pe": 1}})          # no _v -> stale layout
+    calls = []
+    out = E.fetch_fundamentals(["X"], E.Cfg(), log=lambda m: None, fetcher=lambda s: calls.append(s) or {"symbol": s, "pe": 2})
+    assert calls == ["X"] and out["X"]["pe"] == 2
+
+
+def test_prices_endpoint(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    monkeypatch.setattr(E, "fetch_prices", lambda syms, downloader=None: {s: {"price": 10.0, "change_pct": 1.0, "date": "2026-12-18"} for s in syms})
+    c = TestClient(main.app)
+    j = c.get("/api/bqfv/prices?symbols=SBIN,M%26M,bad symbol,BAJAJ-AUTO").json()
+    assert set(j["prices"]) == {"SBIN", "M&M", "BAJAJ-AUTO"} and j["count"] == 3
+    assert c.get("/api/bqfv/prices?symbols=%20,").status_code == 400
+
+
+# ---------------- bank-specific criteria ----------------
+def bank_rec(sym="HDFCBANK", **kw):
+    r = infoless(sym, de1=12.0, de2=12.0, roa=0.017, nii_cagr=0.14, roe=0.16)
+    E.fill_meta(r, sym, "Financial Services")
+    r.update(kw)
+    return r
+
+
+def test_lender_only_criteria_apply_to_banks_and_skip_others():
+    bank = bank_rec()
+    t1 = {r["key"]: r for r in E.score_table(bank, 1, E.Cfg())["rows"]}
+    assert t1["roa"]["status"] == "pass" and t1["nii_cagr"]["status"] == "pass" and t1["de1"]["status"] == "skip"
+    weak = {r["key"]: r for r in E.score_table(bank_rec(roa=0.004), 1, E.Cfg())["rows"]}
+    assert weak["roa"]["status"] == "fail"
+    industrial = E.score_table(infoless("TCS", sector="Technology"), 1, E.Cfg())["rows"]
+    assert next(r for r in industrial if r["key"] == "roa")["status"] == "skip"
+    insurer = infoless("SBILIFE")
+    E.fill_meta(insurer, "SBI Life", "Financial Services")
+    assert insurer["fin_type"] == "insurer"
+    assert next(r for r in E.score_table(insurer, 1, E.Cfg())["rows"] if r["key"] == "roa")["status"] == "skip"
+    t2 = {r["key"]: r for r in E.score_table(bank, 2, E.Cfg())["rows"]}
+    assert t2["gnpa"]["status"] == "na"                                  # no data file -> n/a, not a fail
+
+
+def test_bank_data_csv_feeds_asset_quality(tmp_path, monkeypatch):
+    f = tmp_path / "banks.csv"
+    f.write_text("# comment\nsymbol,gnpa_pct,nnpa_pct,car_pct,nim_pct,as_of\nHDFCBANK,1.3,0.4,19.5,3.5,2026-09-30\nWEAKBANK,6.0,2.5,12.0,2.4,2026-09-30\n")
+    d = E.load_bank_data(str(f))
+    assert d["HDFCBANK"]["gnpa"] == pytest.approx(0.013) and d["WEAKBANK"]["car"] == pytest.approx(0.12) and E.load_bank_data("/nope.csv") == {}
+    good_b, bad_b = bank_rec(**d["HDFCBANK"]), bank_rec("WEAKBANK", **d["WEAKBANK"])
+    g = {r["key"]: r["status"] for r in E.score_table(good_b, 2, E.Cfg())["rows"]}
+    b = {r["key"]: r["status"] for r in E.score_table(bad_b, 2, E.Cfg())["rows"]}
+    assert (g["gnpa"], g["nnpa"], g["car"], g["nim"]) == ("pass",) * 4 and (b["gnpa"], b["nnpa"], b["car"], b["nim"]) == ("fail",) * 4
+
+
+def test_lender_valuation_uses_lender_medians_and_pb_per_roe():
+    recs = {f"B{i}": bank_rec(f"B{i}", pe=10 + i, pb=1.5 + i * 0.2, pb_roe=(1.5 + i * 0.2) / 16) for i in range(6)}
+    recs.update({f"T{i}": good(f"T{i}", sector="Technology", pe=30, pb=9) for i in range(6)})
+    med = E.sector_medians(recs)
+    assert "_lenders" in med and med["_lenders"]["pe"] < 20 and "pb_roe" in med["_lenders"]
+    v = E.valuation(bank_rec("CHEAP", pe=9, pb=1.4, pb_roe=1.4 / 16, peg=1.0), med, E.Cfg())
+    rows = {r["key"]: r for r in v["rows"]}
+    assert rows["pb_roe"]["status"] == "pass" and rows["pb_roe"]["ref_scope"] == "lenders" and rows["ev_ebitda"]["status"] == "skip" and v["pass"]
+    dear = E.valuation(bank_rec("DEAR", pe=30, pb=5, pb_roe=5 / 16, peg=3.0), med, E.Cfg())
+    assert not dear["pass"]
+    r = bank_rec("X", pb=None, pe=None)
+    E.apply_price(r, {"price": 200.0})
+    assert r["pb_roe"] == pytest.approx(r["pb"] / 16.0)

@@ -35,6 +35,24 @@ FUND_CACHE = os.path.join(DATA_DIR, "bqfv_fundamentals_cache.json")
 CACHE_HOURS = float(os.environ.get("BQFV_CACHE_HOURS", "12"))
 INDIA_CORP_TAX = 0.2517          # new-regime corporate tax (used for the 'effective tax' rule + NOPAT fallback)
 FIN_SECTORS = {"Financial Services"}
+INSURERS = {"HDFCLIFE", "SBILIFE", "ICICIPRULI", "ICICIGI", "LICI", "NIACL", "GICRE", "STARHEALTH", "NIVABUPA", "MAXFIN"}
+BANK_CSV = os.environ.get("BANK_DATA_CSV", os.path.join(DATA_DIR, "bank_asset_quality.csv"))
+# Financials without a lending balance sheet (exchanges, depositories, AMCs, registrars, brokers): the PDF's
+# leverage/margin/cash-flow ratios DO apply to them, so they are not given the bank/NBFC exemption.
+ASSET_LIGHT_FIN = {"BSE", "MCX", "CDSL", "CAMS", "KFINTECH", "HDFCAMC", "NAM-INDIA", "ICICIAMC", "UTIAMC", "ANGELONE",
+                   "360ONE", "NUVAMA", "MOTILALOFS", "IIFL", "ANANDRATHI", "NSDL"}
+CACHE_V = 2                      # bump when the cached record layout changes (v2 adds raw valuation inputs)
+# NSE industry (from the Nifty 250 list, always available) -> the sector names used by the rules and index map.
+NSE_TO_SECTOR = {
+    "Healthcare": "Healthcare", "Financial Services": "Financial Services", "Information Technology": "Technology",
+    "Fast Moving Consumer Goods": "Consumer Defensive", "Automobile": "Consumer Cyclical",
+    "Automobile and Auto Components": "Consumer Cyclical", "Consumer Durables": "Consumer Cyclical",
+    "Consumer Services": "Consumer Cyclical", "Textiles": "Consumer Cyclical", "Oil Gas & Consumable Fuels": "Energy",
+    "Power": "Utilities", "Metals & Mining": "Basic Materials", "Chemicals": "Basic Materials",
+    "Construction Materials": "Basic Materials", "Forest Materials": "Basic Materials", "Capital Goods": "Industrials",
+    "Construction": "Industrials", "Services": "Industrials", "Diversified": "Industrials", "Realty": "Real Estate",
+    "Telecommunication": "Communication Services", "Media Entertainment & Publication": "Communication Services",
+}
 
 
 @dataclass
@@ -47,7 +65,10 @@ class Cfg:
 
 
 # key, label, table, formula, op, thr, unit, rating(weight), fin_skip, extra
-C = lambda *a: dict(zip(("key", "label", "table", "formula", "op", "thr", "unit", "w", "fin_skip", "extra"), a))
+def C(*a):
+    d = dict(zip(("key", "label", "table", "formula", "op", "thr", "unit", "w", "fin_skip", "extra", "scope"), a))
+    d.setdefault("scope", "all")          # "lender" = bank/NBFC-only criterion (skipped for everyone else)
+    return d
 CRITERIA = [
     # ---- Table 1 : Business Quality -------------------------------------------------------
     C("pe", "P/E Ratio", 1, "Price per Share / EPS", "lt", 20, "x", 8, False, False),
@@ -58,6 +79,8 @@ CRITERIA = [
     C("ebit_margin", "EBIT Margin", 1, "EBIT / Revenue", "gt", 0.10, "%", 9, True, False),
     C("gross_margin", "Gross Margin", 1, "(Revenue - COGS) / Revenue", "gt", 0.40, "%", 8, True, False),
     C("sales_cagr", "Sales Growth (multi-year CAGR) +", 1, "Revenue CAGR", "gt", 0.10, "%", 10, False, True),
+    C("roa", "ROA (banks/NBFCs) +", 1, "Net Income / Total Assets", "gt", 0.01, "%", 9, False, True, "lender"),
+    C("nii_cagr", "Net Interest Income growth (banks/NBFCs) +", 1, "CAGR of net interest income", "gt", 0.10, "%", 9, False, True, "lender"),
     # ---- Table 2 : Financial Health -------------------------------------------------------
     C("op_margin", "Operating Margin", 2, "Operating Income / Revenue", "gt", 0.25, "%", 9, True, False),
     C("sm_ratio", "Sales & Marketing Ratio", 2, "S&M Expense / Gross Profit", "lt", 0.35, "%", 7, True, False),
@@ -77,6 +100,10 @@ CRITERIA = [
     C("cfo_ni", "Operating Cash-Flow Quality +", 2, "CFO / Net Income", "gt", 0.80, "x", 9, True, True),
     C("fcf_trend", "FCF Growth +", 2, "Multi-year FCF trend", "bool", None, "", 9, True, True),
     C("cur_ratio", "Current Ratio +", 2, "Current Assets / Current Liabilities", "gt", 1.5, "x", 8, True, True),
+    C("gnpa", "Gross NPA (banks/NBFCs, from data file) +", 2, "Gross NPA / gross advances", "lt", 0.03, "%", 9, False, True, "lender"),
+    C("nnpa", "Net NPA (banks/NBFCs, from data file) +", 2, "Net NPA / net advances", "lt", 0.01, "%", 9, False, True, "lender"),
+    C("car", "Capital Adequacy Ratio (banks/NBFCs, from data file) +", 2, "Total CAR", "gt", 0.15, "%", 6, False, True, "lender"),
+    C("nim", "Net Interest Margin (banks/NBFCs, from data file) +", 2, "NII / average earning assets", "gt", 0.03, "%", 7, False, True, "lender"),
 ]
 BY_KEY = {c["key"]: c for c in CRITERIA}
 
@@ -135,6 +162,9 @@ def fetch_one(sym: str) -> dict:
         pref = _pick(bs, ["Preferred Stock", "Preferred Shares Number", "Preferred Stock Equity"])
         treas = _pick(bs, ["Treasury Shares Number"])
         invcap = _pick(bs, ["Invested Capital"])
+        shares_s = _pick(bs, ["Ordinary Shares Number", "Share Issued"])
+        tassets = _pick(bs, ["Total Assets"])
+        nii = _pick(isx, ["Net Interest Income"])
 
         cfo = _pick(cf, ["Operating Cash Flow", "Total Cash From Operating Activities"])
         capex = _pick(cf, ["Capital Expenditure"])
@@ -203,6 +233,8 @@ def fetch_one(sym: str) -> dict:
             # valuation inputs
             ev_ebitda=info.get("enterpriseToEbitda"), pb=info.get("priceToBook"),
             eps_growth_pct=(eps_cagr * 100 if eps_cagr is not None else None),
+            roa=_ratio(ni0, _at(tassets)), nii_cagr=(_cagr(nii, min(3, len(nii) - 1)) if nii is not None and len(nii) >= 3 else None),
+            eps0=eps0, shares=_at(shares_s), equity0=eq0, debt0=debt0, cash0=cash0, ebitda0=_at(ebitda),
             pass_through={"neg_equity": neg_eq, "years_of_data": int(n_rev + 1) if rev is not None else 0},
         )
         rec["peg"] = (pe / rec["eps_growth_pct"]) if (pe and pe != 999.0 and rec["eps_growth_pct"] and rec["eps_growth_pct"] > 0) else None
@@ -229,7 +261,7 @@ def fetch_fundamentals(symbols: list[str], cfg: Cfg, log=print, fetcher=fetch_on
     cache, now, out, todo = _load_cache(), time.time(), {}, []
     for s in symbols:
         c = cache.get(s)
-        if c and now - c.get("_ts", 0) < CACHE_HOURS * 3600 and not c.get("error"):
+        if c and c.get("_v") == CACHE_V and now - c.get("_ts", 0) < CACHE_HOURS * 3600 and not c.get("error"):
             out[s] = c
         else:
             todo.append(s)
@@ -239,7 +271,7 @@ def fetch_fundamentals(symbols: list[str], cfg: Cfg, log=print, fetcher=fetch_on
         futs = {ex.submit(fetcher, s): s for s in todo}
         for f in as_completed(futs):
             r = f.result()
-            r["_ts"] = now
+            r["_ts"], r["_v"] = now, CACHE_V
             out[r["symbol"]] = r
             cache[r["symbol"]] = r
             done += 1
@@ -253,11 +285,19 @@ def fetch_fundamentals(symbols: list[str], cfg: Cfg, log=print, fetcher=fetch_on
 # ---------------------------------------------------------------------------------------------
 # Scoring
 # ---------------------------------------------------------------------------------------------
+def is_lender(rec: dict) -> bool:
+    return rec.get("sector") in FIN_SECTORS and rec.get("fin_type") == "lender"
+
+
 def eval_criterion(c: dict, rec: dict) -> dict:
     v = rec.get(c["key"])
-    fin = rec.get("sector") in FIN_SECTORS
+    fin = rec.get("sector") in FIN_SECTORS and rec.get("fin_type") != "asset_light"
     out = {"key": c["key"], "label": c["label"], "formula": c["formula"], "op": c["op"], "thr": c["thr"],
            "unit": c["unit"], "w": c["w"], "extra": c["extra"], "value": v, "status": "na", "credit": 0.0}
+    if c.get("scope") == "lender" and not is_lender(rec):
+        out["note"] = "Banks/NBFCs only"
+        out["status"] = "skip"
+        return out
     if c["fin_skip"] and fin:
         out["note"] = "Not meaningful for banks/NBFCs (PDF: use sector-specific measures)"
         out["status"] = "skip"
@@ -301,6 +341,14 @@ def score_table(rec: dict, table: int, cfg: Cfg) -> dict:
 def sector_medians(recs: dict[str, dict]) -> dict:
     df = pd.DataFrame([r for r in recs.values() if not r.get("error")])
     out = {"_all": {}}
+    lend = df[df.get("fin_type") == "lender"] if "fin_type" in df else df.iloc[0:0]
+    if len(lend) >= 4:
+        out["_lenders"] = {}
+        for col in ("pe", "pb", "pb_roe"):
+            if col in lend:
+                d = lend[(lend[col].notna()) & (lend[col] > 0) & (lend[col] < 500)]
+                if len(d) >= 4:
+                    out["_lenders"][col] = float(d[col].median())
     for col in ("pe", "ev_ebitda", "pb"):
         if col not in df:
             continue
@@ -314,12 +362,20 @@ def sector_medians(recs: dict[str, dict]) -> dict:
 
 def valuation(rec: dict, med: dict, cfg: Cfg) -> dict:
     sec = rec.get("sector")
-    ref = med.get(sec) or {}
+    lender = is_lender(rec) and bool(med.get("_lenders"))
+    ref = (med.get("_lenders") if lender else med.get(sec)) or {}
     rows, earned, tot = [], 0.0, 0.0
-    for key, label, w in (("pe", "P/E vs sector median", 3), ("peg", "PEG (< 2)", 3),
-                          ("ev_ebitda", "EV/EBITDA vs sector median", 2), ("pb", "P/B vs sector median", 2)):
+    spec = [("pe", "P/E vs sector median", 3), ("peg", "PEG (< 2)", 3),
+            ("ev_ebitda", "EV/EBITDA vs sector median", 2), ("pb", "P/B vs sector median", 2)]
+    if is_lender(rec):
+        spec.append(("pb_roe", "P/B per ROE point vs lenders' median", 3))
+    for key, label, w in spec:
         v = rec.get(key)
         row = {"key": key, "label": label, "value": v, "w": w, "status": "na", "credit": 0.0}
+        if key == "ev_ebitda" and sec in FIN_SECTORS and rec.get("fin_type") != "asset_light":
+            row["status"], row["note"] = "skip", "Not meaningful for banks/NBFCs (use P/B with ROE)"
+            rows.append(row)
+            continue
         if key == "peg":
             row["thr"], row["ref"] = 2.0, None
             if v is not None:
@@ -328,9 +384,9 @@ def valuation(rec: dict, med: dict, cfg: Cfg) -> dict:
             else:
                 row["note"] = "Needs positive, sustainable EPS growth"
         else:
-            m = ref.get(key) or med["_all"].get(key)
+            m = ref.get(key) or med["_all"].get(key) or (None if key == "pb_roe" else None)
             row["ref"] = m
-            row["ref_scope"] = "sector" if ref.get(key) else "Nifty 250"
+            row["ref_scope"] = ("lenders" if lender else "sector") if ref.get(key) else "Nifty 250"
             if v is not None and v > 0 and v < 500 and m:
                 rel = v / m
                 row["rel"] = round(rel, 2)
@@ -338,7 +394,7 @@ def valuation(rec: dict, med: dict, cfg: Cfg) -> dict:
                 row["credit"] = 1.0 if rel <= 1.10 else max(0.0, 1 - (rel - 1.10) / 0.9) * 0.5
             elif v == 999.0:
                 row["status"], row["note"] = "fail", "Loss-making"
-        if row["status"] != "na":
+        if row["status"] not in ("na", "skip"):
             earned += w * row["credit"]; tot += w
         rows.append(row)
     score = earned / tot * 100 if tot else 0.0
@@ -346,16 +402,99 @@ def valuation(rec: dict, med: dict, cfg: Cfg) -> dict:
 
 
 def compact(rec: dict) -> dict:
-    keep = ("symbol", "name", "sector", "industry", "price", "mcap_cr", "pe", "peg", "ev_ebitda", "pb")
+    keep = ("symbol", "name", "sector", "industry", "nse_industry", "price", "day_change_pct", "price_date", "mcap_cr",
+            "pe", "peg", "ev_ebitda", "pb")
     return {k: rec.get(k) for k in keep}
 
 
-def run_bqfv(universe: str = "nifty250", log=print, cfg: Cfg | None = None, fetcher=fetch_one) -> dict:
+def load_bank_data(path: str | None = None) -> dict[str, dict]:
+    """Optional user-maintained CSV with asset-quality numbers Yahoo does not provide.
+    Columns: symbol,gnpa_pct,nnpa_pct,car_pct,nim_pct,as_of   (percent numbers, e.g. 2.1 for 2.1%)."""
+    import csv
+    p = path or os.environ.get("BANK_DATA_CSV") or os.path.join(DATA_DIR, "bank_asset_quality.csv")
+    out: dict[str, dict] = {}
+    try:
+        with open(p, newline="") as f:
+            lines = [ln for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+            for r in csv.DictReader(lines):
+                sym = (r.get("symbol") or "").strip().upper()
+                if sym:
+                    def num(k):
+                        try:
+                            return float(r[k]) / 100.0
+                        except Exception:
+                            return None
+                    out[sym] = {"gnpa": num("gnpa_pct"), "nnpa": num("nnpa_pct"), "car": num("car_pct"), "nim": num("nim_pct"), "bank_data_as_of": r.get("as_of")}
+    except Exception:
+        pass
+    return out
+
+
+def fill_meta(rec: dict, name: str | None = None, nse: str | None = None) -> None:
+    """Yahoo's info call is often blocked on cloud hosts (sector/name come back empty).  The NSE list always
+    has the industry and company name, so fill any gap from it and map it to the sector names the rules use."""
+    if nse:
+        rec["nse_industry"] = nse
+    if not rec.get("sector") or rec["sector"] == "Unknown":
+        rec["sector"] = NSE_TO_SECTOR.get(nse or "", nse or "Unknown")
+    if not rec.get("industry") or rec["industry"] == "Unknown":
+        rec["industry"] = nse or "Unknown"
+    if name and (not rec.get("name") or rec["name"] == rec.get("symbol")):
+        rec["name"] = name
+    if rec.get("sector") in FIN_SECTORS:
+        rec["fin_type"] = ("asset_light" if rec.get("symbol") in ASSET_LIGHT_FIN else
+                           "insurer" if rec.get("symbol") in INSURERS else "lender")
+
+
+def fetch_prices(symbols: list[str], downloader=None) -> dict[str, dict]:
+    """Latest price, previous close, day change % and bar date from Yahoo (delayed, not tick-by-tick)."""
+    if downloader is None:
+        from backend.prices import download_history as downloader
+    data = downloader([s + ".NS" for s in symbols], period="5d")
+    out = {}
+    for s in symbols:
+        d = data.get(s + ".NS")
+        if d is None or len(d) == 0:
+            continue
+        c = d["Close"].dropna()
+        if not len(c):
+            continue
+        p = float(c.iloc[-1])
+        prev = float(c.iloc[-2]) if len(c) > 1 else None
+        out[s] = {"price": round(p, 2), "prev_close": round(prev, 2) if prev else None,
+                  "change_pct": round((p / prev - 1) * 100, 2) if prev else None, "date": str(c.index[-1].date())}
+    return out
+
+
+def apply_price(rec: dict, q: dict | None) -> None:
+    """Attach the live price and fill the price-based valuation inputs that Yahoo's info call did not supply
+    (P/E = price / annual diluted EPS, P/B, market cap, EV/EBITDA) from the financial statements."""
+    if not q or not q.get("price"):
+        return
+    p = q["price"]
+    rec.update(price=p, day_change_pct=q.get("change_pct"), price_date=q.get("date"))
+    sh, eps0, eq0 = rec.get("shares"), rec.get("eps0"), rec.get("equity0")
+    if rec.get("pe") is None and eps0 is not None and eps0 > 0:
+        rec["pe"] = p / eps0
+    if rec.get("mcap_cr") is None and sh:
+        rec["mcap_cr"] = p * sh / 1e7
+    if rec.get("pb") is None and sh and eq0 and eq0 > 0:
+        rec["pb"] = p / (eq0 / sh)
+    if rec.get("ev_ebitda") is None and sh and rec.get("ebitda0") and rec["ebitda0"] > 0:
+        rec["ev_ebitda"] = (p * sh + (rec.get("debt0") or 0) - (rec.get("cash0") or 0)) / rec["ebitda0"]
+    roe = rec.get("roe")
+    rec["pb_roe"] = (rec["pb"] / (roe * 100)) if rec.get("pb") and roe and roe > 0 else None
+    pe, g = rec.get("pe"), rec.get("eps_growth_pct")
+    rec["peg"] = (pe / g) if (pe and pe != 999.0 and g and g > 0) else None
+
+
+def run_bqfv(universe: str = "nifty250", log=print, cfg: Cfg | None = None, fetcher=fetch_one, price_fetcher=None) -> dict:
     cfg = cfg or Cfg()
     log("Loading universe")
     uni = load_universe(universe)
     syms = uni["symbol"].tolist()
     ind = dict(zip(uni["symbol"], uni["nse_sector"]))
+    names = dict(zip(uni["symbol"], uni["name"]))
     log(f"{len(syms)} symbols in universe")
     log("Checking whether Yahoo fundamentals are reachable")
     probe = fetcher("RELIANCE")
@@ -364,8 +503,18 @@ def run_bqfv(universe: str = "nifty250", log=print, cfg: Cfg | None = None, fetc
                            "This screener needs statements data, so it cannot run here right now - try again later "
                            "or run locally.")
     recs = fetch_fundamentals(syms, cfg, log=log, fetcher=fetcher)
+    recs = {s: dict(r) for s, r in recs.items()}              # work on copies; the cache keeps the raw records
+    log("Fetching live prices")
+    try:
+        live = (price_fetcher or fetch_prices)([s for s, r in recs.items() if not r.get("error")])
+    except Exception:
+        live = {}
+    bank = load_bank_data()
     for s, r in recs.items():
-        r["nse_industry"] = ind.get(s)
+        fill_meta(r, names.get(s), ind.get(s))
+        apply_price(r, live.get(s))
+        if bank.get(s) and is_lender(r):
+            r.update(bank[s])
     ok = {s: r for s, r in recs.items() if not r.get("error")}
     errors = [{"symbol": s, "reason": r["error"]} for s, r in recs.items() if r.get("error")]
     log("Applying eligibility")
@@ -396,7 +545,8 @@ def run_bqfv(universe: str = "nifty250", log=print, cfg: Cfg | None = None, fetc
     t3.sort(key=lambda x: (-x["val_pass"], -x["composite"]))
     return {
         "generated_at": pd.Timestamp.now('UTC').isoformat(), "universe": universe, "universe_size": len(syms),
-        "scanned": len(ok), "errors": errors,
+        "scanned": len(ok), "errors": errors, "prices_live": len(live),
+        "price_note": "Prices come from Yahoo daily data and can be delayed ~15 min; they update on every run and via the refresh button.",
         "config": {"t1_min_share": cfg.t1_min_share, "t2_min_share": cfg.t2_min_share, "t3_min_score": cfg.t3_min_score,
                    "min_coverage": cfg.min_coverage,
                    "criteria": [{k: c[k] for k in ("key", "label", "table", "formula", "op", "thr", "unit", "w", "fin_skip", "extra")}

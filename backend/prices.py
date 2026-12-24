@@ -34,7 +34,8 @@ def frame_for(data: pd.DataFrame | None, ticker: str) -> pd.DataFrame | None:
         d = d.dropna(subset=["Close"])
         if getattr(d.index, "tz", None) is not None:
             d.index = d.index.tz_localize(None)
-        return d[["Close", "Volume"]] if len(d) else None
+        keep = [c for c in ("Close", "Volume", "High", "Low") if c in d.columns]
+        return d[keep] if len(d) else None
     except Exception:
         return None
 

@@ -19,6 +19,8 @@
     const sym = r.op === 'gt' ? '>' : '<';
     return sym + ' ' + (r.unit === '%' ? (r.thr * 100).toFixed(r.thr < 0.3 && (r.thr * 100) % 1 ? 2 : 0) + '%' : r.thr + (r.unit === 'x' ? 'x' : ''));
   };
+  const money = (x) => (x === null || x === undefined ? '—' : '₹' + Number(x).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const chg = (x) => (x === null || x === undefined || isNaN(x) ? '<span class="bq-muted">—</span>' : `<span class="${x >= 0 ? 'pos' : 'neg'}">${x >= 0 ? '+' : ''}${Number(x).toFixed(2)}%</span>`);
   const ICON = { pass: '<span style="color:var(--jade)">✔ pass</span>', fail: '<span style="color:var(--rose)">✘ fail</span>',
     na: '<span style="color:var(--paper-dim)">n/a</span>', skip: '<span style="color:var(--paper-dim)">skipped</span>' };
   const scoreColor = (s) => (s >= 70 ? 'var(--jade)' : s >= 50 ? 'var(--marigold)' : 'var(--rose)');
@@ -76,6 +78,8 @@
       <button class="bq-tab" data-t="3">Table 3 · Valuation</button>
     </div>
     <label class="bq-muted"><input type="checkbox" id="bq-onlypass"> show only stocks that passed this stage</label>
+    <span style="margin-left:14px"><button class="bq-tab" id="bq-refresh">Refresh live prices</button>
+      <label class="bq-muted"><input type="checkbox" id="bq-auto"> auto every 60 s</label> <span class="bq-muted" id="bq-pxmeta"></span></span>
     <div id="bq-table" class="bq-wrap"><div class="empty">No results yet. Click “Run 3-stage screen”.</div></div>
 
     <h3 style="margin:26px 0 6px;font:500 20px 'Fraunces',serif">Stock deep-dive (Table 3 check)</h3>
@@ -106,8 +110,8 @@
     if (only) rows = rows.filter((r) => (isV ? r.val_pass : r.pass));
     if (!rows.length) { $('bq-table').innerHTML = '<div class="empty">No stocks in this table' + (only ? ' passed this stage' : '') + '.</div>'; return; }
     const head = isV
-      ? '<th>#</th><th>Stock</th><th>Sector</th><th class="n">Composite</th><th class="n">Valuation</th><th class="n">T2</th><th class="n">T1</th><th class="n">P/E</th><th class="n">PEG</th><th class="n">EV/EBITDA</th><th class="n">P/B</th><th>Valuation</th>'
-      : '<th>#</th><th>Stock</th><th>Sector</th><th class="n">Score</th><th class="n">Passed</th><th class="n">Data</th><th>Stage</th><th>Failed criteria</th>';
+      ? '<th>#</th><th>Stock</th><th>Sector</th><th class="n">Price ₹</th><th class="n">Day</th><th class="n">Composite</th><th class="n">Valuation</th><th class="n">T2</th><th class="n">T1</th><th class="n">P/E</th><th class="n">PEG</th><th class="n">EV/EBITDA</th><th class="n">P/B</th><th>Valuation</th>'
+      : '<th>#</th><th>Stock</th><th>Sector</th><th class="n">Price ₹</th><th class="n">Day</th><th class="n">Score</th><th class="n">Passed</th><th class="n">Data</th><th>Stage</th><th>Failed criteria</th>';
     const body = rows.map((r, i) => {
       const s = isV ? r.composite : r.score;
       const bar = `<span class="bq-bar" style="width:${Math.max(4, s * 0.6)}px;background:${scoreColor(s)}"></span>`;
@@ -117,8 +121,8 @@
            <td><span class="bq-pill ${r.val_pass ? 'ok' : 'no'}">${r.val_pass ? 'reasonable' : 'stretched'}</span></td>`
         : `<td class="n">${bar}${num(r.score)}</td><td class="n">${r.passed}/${r.evaluated}</td><td class="n">${Math.round(r.coverage * 100)}%</td>
            <td><span class="bq-pill ${r.pass ? 'ok' : 'no'}">${r.pass ? 'PASS' : 'out'}</span></td><td class="bq-muted">${esc((r.failed || []).slice(0, 4).join(', '))}${(r.failed || []).length > 4 ? '…' : ''}</td>`;
-      return `<tr class="main" data-i="${i}"><td>${i + 1}</td><td><b>${esc(r.symbol)}</b><div class="bq-muted">${esc(r.name)}</div></td><td class="bq-muted">${esc(r.sector)}</td>${cells}</tr>
-        <tr class="bq-detail" id="bqd-${TAB}-${i}" style="display:none"><td colspan="14">${detailRows(r.rows)}
+      return `<tr class="main" data-i="${i}"><td>${i + 1}</td><td><b>${esc(r.symbol)}</b><div class="bq-muted">${esc(r.name)}</div></td><td class="bq-muted">${esc(r.nse_industry || r.sector)}</td><td class="n" data-px="${esc(r.symbol)}">${money(r.price)}</td><td class="n" data-chg="${esc(r.symbol)}">${chg(r.day_change_pct)}</td>${cells}</tr>
+        <tr class="bq-detail" id="bqd-${TAB}-${i}" style="display:none"><td colspan="16">${detailRows(r.rows)}
         <button class="bq-tab" data-dive="${esc(r.symbol)}">Deep-dive ${esc(r.symbol)} →</button></td></tr>`;
     }).join('');
     $('bq-table').innerHTML = `<table class="bq"><tr>${head}</tr>${body}</table>`;
@@ -128,6 +132,26 @@
     $('bq-table').querySelectorAll('[data-dive]').forEach((b) => b.addEventListener('click', (e) => {
       e.stopPropagation(); $('bq-q').value = b.dataset.dive; analyse();
     }));
+  }
+
+  let lastPx = 0, pxTimer = null;
+  async function refreshPrices(force) {
+    if (!DATA) return;
+    if (!force && Date.now() - lastPx < 30000) return;
+    const only = $('bq-onlypass').checked, isV = TAB === '3';
+    const rows = DATA['table' + TAB].filter((r) => !only || (isV ? r.val_pass : r.pass));
+    const syms = [...new Set(rows.map((r) => r.symbol))];
+    if (!syms.length) return;
+    $('bq-pxmeta').textContent = 'updating prices…';
+    try {
+      const j = await (await fetch('/api/bqfv/prices?symbols=' + encodeURIComponent(syms.join(',')))).json();
+      lastPx = Date.now();
+      rows.forEach((r) => { const q = j.prices && j.prices[r.symbol]; if (q) { r.price = q.price; r.day_change_pct = q.change_pct; r.price_date = q.date; } });
+      document.querySelectorAll('#bq-table [data-px]').forEach((td) => { const q = j.prices[td.dataset.px]; if (q) td.innerHTML = money(q.price); });
+      document.querySelectorAll('#bq-table [data-chg]').forEach((td) => { const q = j.prices[td.dataset.chg]; if (q) td.innerHTML = chg(q.change_pct); });
+      const d = Object.values(j.prices || {}).map((q) => q.date).sort().pop();
+      $('bq-pxmeta').textContent = `Price date ${d || '—'} · refreshed ${new Date().toLocaleTimeString()} · Yahoo, ~15 min delayed`;
+    } catch (e) { $('bq-pxmeta').textContent = 'price refresh failed'; }
   }
 
   function renderMeta() {
@@ -206,6 +230,22 @@
       rows.map(([n, r]) => `<tr><td>${esc(n)}</td><td class="n">${pc(r.ret_6m_pct)}</td><td class="n">${num(r.vol_pct)}%</td><td class="n">${num(r.max_drawdown_pct)}%</td><td class="n">${num(r.return_per_risk, 2)}</td></tr>`).join('') + '</table>';
   }
 
+  function techCard(tc) {
+    if (!tc) return '';
+    const col = (ok) => (ok ? 'pos' : 'neg');
+    const st = tc.supertrend, rs = tc.rsi, mc = tc.macd, we = tc.ema_w50, at = tc.atr, hi = tc.high52;
+    const cell = (label, html) => `<div><div class="bq-muted">${label}</div><div style="font-size:14px">${html}</div></div>`;
+    return `<div class="bq-card" style="margin:12px 0"><h4>Technical snapshot (daily candles; information only, not a criterion)</h4>
+      <div style="display:flex;gap:26px;flex-wrap:wrap">
+      ${cell('Supertrend (10, 3)', st ? `<span class="${col(st.dir === 'green')}"><b>${st.dir === 'green' ? '▲ Green' : '▼ Red'}</b></span> <span class="bq-muted">line ${money(st.line)} · ${st.days_in_trend} days</span>` : '—')}
+      ${cell('RSI(14)', rs ? `<b>${num(rs.value)}</b> <span class="bq-muted">${esc(rs.zone)}</span>` : '—')}
+      ${cell('MACD histogram', mc ? `<span class="${col(mc.color === 'green')}"><b>${mc.color === 'green' ? 'Green' : 'Red'}</b></span> <span class="bq-muted">${esc(mc.state)}</span>` : '—')}
+      ${cell('Weekly 50 EMA', we ? `<span class="${col(we.above)}"><b>${money(we.value)}</b> &nbsp;${we.gap_pct >= 0 ? '+' : ''}${num(we.gap_pct)}% (${we.gap_abs >= 0 ? '+' : '−'}₹${Math.abs(we.gap_abs).toLocaleString('en-IN', { maximumFractionDigits: 0 })})</span>` : '<span class="bq-muted">needs about 55 weeks of history</span>')}
+      ${cell('ATR(14)', at ? `${money(at.value)} <span class="bq-muted">${num(at.pct)}% of price</span>` : '—')}
+      ${cell('52-week high', hi ? `${money(hi.value)} <span class="bq-muted">${num(hi.below_pct)}% below</span>` : '—')}
+      </div></div>`;
+  }
+
   function render(a) {
     const v = a.verdict, yes = v.answer === 'YES', col = yes ? 'var(--jade)' : 'var(--rose)';
     const st = a.stage, sv = a.stock_vs_index, vol = a.volume, nw = a.news;
@@ -217,11 +257,12 @@
       ${a.resolve_note ? `<div class="bq-muted" style="margin-bottom:6px">ℹ ${esc(a.resolve_note)}</div>` : ''}
       <div class="bq-verdict" style="border-color:${col}">
         <div class="big" style="color:${col}">${v.answer}</div>
-        <div><div style="font:500 18px 'Fraunces',serif">${esc(a.name)} <span class="bq-muted">(${esc(a.symbol)} · ${esc(a.sector)} · ₹${num(a.price, 1)})</span></div>
+        <div><div style="font:500 18px 'Fraunces',serif">${esc(a.name)} <span class="bq-muted">(${esc(a.symbol)} · ${esc(a.sector)} · ₹${num(a.price, 2)} ${chg(a.day_change_pct)})</span></div>
         <div class="bq-muted">Fundamentals ${v.fundamentals_ok ? 'all three stages pass' : 'not all stages pass'} · market-confirmation checks ${esc(v.market_checks)} · ${esc(scan)}</div>
         ${v.blockers.length ? `<div class="neg" style="margin-top:6px;font-size:13px">Blocking: ${esc(v.blockers.join('; '))}</div>` : ''}</div></div>
       ${sv ? `<div class="bq-card" style="margin-bottom:12px"><h4>Stock or index? → <span style="color:var(--paper)">${esc(sv.pick)}</span></h4><div style="font-size:13px">${esc(sv.why)}</div></div>` : ''}
       <div class="bq-grid">${stageCard(1, 'Stage 1 · Business Quality', st.t1)}${stageCard(2, 'Stage 2 · Financial Health', st.t2)}${stageCard(3, 'Stage 3 · Valuation vs sector', st.t3)}</div>
+      ${techCard(a.technicals)}
       <h4 style="margin:18px 0 4px">Market movement vs competitors and index</h4>
       <div class="bq-muted">Competitors: ${esc(a.peers.join(', ') || 'none found')} — ${esc(a.peers_how)}. Index used: ${esc(a.performance.index_name || 'none available (using Nifty 50/500)')}.</div>
       ${perfTable(a)}${chart(a)}${riskTable(a)}
@@ -262,7 +303,9 @@
   $('bq-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') analyse(); });
   $('bq-onlypass').addEventListener('change', renderTable);
   $('bq-tabs').querySelectorAll('.bq-tab').forEach((b) => b.addEventListener('click', () => {
-    TAB = b.dataset.t; $('bq-tabs').querySelectorAll('.bq-tab').forEach((x) => x.classList.toggle('on', x === b)); renderTable();
+    TAB = b.dataset.t; $('bq-tabs').querySelectorAll('.bq-tab').forEach((x) => x.classList.toggle('on', x === b)); renderTable(); refreshPrices(false);
   }));
-  loadCached(); poll();
+  $('bq-refresh').addEventListener('click', () => refreshPrices(true));
+  $('bq-auto').addEventListener('change', (e) => { clearInterval(pxTimer); if (e.target.checked) pxTimer = setInterval(() => refreshPrices(true), 60000); });
+  loadCached().then(() => refreshPrices(true)); poll();
 })();

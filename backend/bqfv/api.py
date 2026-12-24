@@ -108,6 +108,16 @@ def _uni():
     return _uni_cache["df"]
 
 
+@router.get("/prices")
+async def live_prices(symbols: str):
+    """Latest Yahoo price (delayed ~15 min), day change % and bar date for a comma-separated symbol list."""
+    syms = [s for s in (x.strip().upper() for x in symbols.split(",")) if re.fullmatch(r"[A-Z0-9&\-]{1,20}", s)][:300]
+    if not syms:
+        raise HTTPException(400, "No valid symbols")
+    out = await run_in_threadpool(E.fetch_prices, syms)
+    return {"as_of": datetime.now(timezone.utc).isoformat(), "count": len(out), "prices": out}
+
+
 @router.get("/analyze/{query}")
 async def analyze(query: str, peers: str | None = Query(None, description="comma-separated competitor tickers"),
                   index: str | None = Query(None, description="override Yahoo index ticker, e.g. ^CNXPHARMA")):

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
+from backend import technicals as TECH
 from backend.bqfv import engine as E
 
 ALIASES = {"MANFORCE": "MANKIND", "MANKIND PHARMA": "MANKIND"}   # Manforce is a Mankind Pharma brand
@@ -197,6 +198,14 @@ def analyze(sym: str, uni: pd.DataFrame, lookup: dict | None = None, user_peers:
         raise ValueError(f"No Yahoo fundamentals for {sym}: {rec['error']}")
     if rec.get("error") and base:                       # fall back to the last scan's numbers for the scoring
         rec = {**base, **{k: v for k, v in rec.items() if k != "error"}}
+    row = uni[uni["symbol"] == sym]
+    rec["symbol"] = sym
+    E.fill_meta(rec, row.iloc[0]["name"] if len(row) else None, row.iloc[0]["nse_sector"] if len(row) else None)
+    own = downloader([sym + ".NS"], period="3y").get(sym + ".NS")           # live price + the stock's own history (reused below)
+    if own is not None and len(own):
+        c = own["Close"].dropna()
+        E.apply_price(rec, {"price": round(float(c.iloc[-1]), 2), "date": str(c.index[-1].date()),
+                            "change_pct": round((float(c.iloc[-1]) / float(c.iloc[-2]) - 1) * 100, 2) if len(c) > 1 else None})
     t1, t2 = E.score_table(rec, 1, cfg), E.score_table(rec, 2, cfg)
     med = medians or E.sector_medians({s: {**v, "sector": v.get("sector")} for s, v in (lookup or {}).items()} or {sym: rec})
     val = E.valuation(rec, med, cfg)
@@ -209,8 +218,10 @@ def analyze(sym: str, uni: pd.DataFrame, lookup: dict | None = None, user_peers:
     idx_name, idx_tk, idx_df = pick_index(idx_cands, downloader) if idx_cands else (None, None, None)
     broad_name, broad_tk, broad_df = pick_index(BROAD, downloader)
 
-    tick = [s + ".NS" for s in [sym] + peers]
-    px = downloader(tick)
+    tick = [s + ".NS" for s in peers]
+    px = downloader(tick) if tick else {}
+    if own is not None:
+        px[sym + ".NS"] = own
     if sym + ".NS" not in px:
         raise ValueError(f"No price history from Yahoo for {sym}.NS")
     series = {}
@@ -290,7 +301,8 @@ def analyze(sym: str, uni: pd.DataFrame, lookup: dict | None = None, user_peers:
     reasons_against = [g["name"] + " - " + g["detail"] for g in gates if g["pass"] is False]
     return {
         "symbol": sym, "name": rec.get("name"), "sector": rec.get("sector"), "industry": rec.get("industry"),
-        "price": rec.get("price"), "mcap_cr": rec.get("mcap_cr"),
+        "price": rec.get("price"), "day_change_pct": rec.get("day_change_pct"), "price_date": rec.get("price_date"),
+        "mcap_cr": rec.get("mcap_cr"),
         "stage": {"t1": {k: t1[k] for k in ("score", "pass", "passed", "evaluated", "need", "coverage", "failed")} | {"rows": t1["rows"]},
                   "t2": {k: t2[k] for k in ("score", "pass", "passed", "evaluated", "need", "coverage", "failed")} | {"rows": t2["rows"]},
                   "t3": val},
@@ -302,6 +314,7 @@ def analyze(sym: str, uni: pd.DataFrame, lookup: dict | None = None, user_peers:
                         "broad": broad_perf, "broad_name": broad_name, "peer_median_6m": pct(peer_med_6m)},
         "risk": {"stock": risk[sym], "peers": {p: risk[p] for p in peers if p in risk}, "index": idx_risk, "broad": broad_risk},
         "volume": vol, "news": news, "gates": gates,
+        "technicals": TECH.snapshot(series[sym]) if len(series[sym]) > 40 else None,
         "verdict": {"answer": "YES" if verdict_yes else "NO", "fundamentals_ok": fund_ok,
                     "market_checks": f"{market_pass}/{market_known}", "blockers": blockers,
                     "reasons_for": reasons_for, "reasons_against": reasons_against},

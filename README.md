@@ -395,3 +395,19 @@ shared downloader: `backend/prices.py`, tests: `tests/test_mvmr.py`.
 * Fix: the Table 3 deep-dive lost its index rows when Yahoo returned a one-ticker download with two-level columns; all downloads now go through `backend/prices.py`.
 * Not backtested and not tested against live Yahoo; screening output, not investment advice. On a free Render instance the NEW/HOLD memory file is lost on redeploy.
 
+### Update: live price, sector fix and banks (Business Quality / Financial Health / Valuation)
+
+* **Live price:** Table 1, 2 and 3 now show Price (Rs) and Day change %, fetched from Yahoo on every run and refreshable with the "Refresh live prices" button (optional 60 s auto-refresh). Endpoint: `GET /api/bqfv/prices?symbols=A,B,C`. Prices are Yahoo daily data, delayed about 15 minutes.
+* **Sector "Unknown" fixed:** Yahoo's info call is often blocked on Render, which left the sector empty, hid P/E, P/B and EV/EBITDA (valuation showed 0 ok) and made banks look like industrial companies. Sector and company name now fall back to the NSE industry in the Nifty 250 list; P/E, P/B, market cap and EV/EBITDA are computed from the financial statements and the live price when Yahoo does not supply them.
+* **Banks and NBFCs:** lenders and insurers skip debt-to-equity, ROIC, margins and cash-flow ratios; exchanges, depositories, AMCs and brokers (`ASSET_LIGHT_FIN` in `backend/bqfv/engine.py`) are evaluated with the normal rules. EV/EBITDA is skipped for lenders.
+* The fundamentals cache has a version number; old cached records are refetched once after deploying this update.
+
+### Update: ten enhancements (see `docs/COLUMN_GUIDE.md`)
+
+* **Momentum / Mean Reversion tables:** daily Supertrend, RSI, MACD histogram and weekly 50 EMA gap (green above, red below); up-months, return per volatility, distance from 52-week high, relative strength vs Nifty and sector, sector rank; quality link; reversal confirmation and %B; risk flags (results date, negative news, gap days); volume, up/down volume and NSE delivery %; ATR stop, risk-based quantity, monthly orders list; optional sector cap and quality gate.
+* **Market banner:** adds breadth (% above 200-day) and India VIX to the GREEN/AMBER/RED rule.
+* **Backtest** (`POST /api/mvmr/backtest/run`) and **forward scorecard** (`GET /api/mvmr/scorecard`); signal log kept in Supabase when configured (`docs/supabase_setup.sql`).
+* **Alerts** (Telegram/email) and optional daily auto-run (`MVMR_SCHEDULE`).
+* **Business Quality screener:** bank/NBFC criteria (ROA, NII growth, optional NPA/CAR/NIM file), lender-only valuation (P/B per ROE point), insurers handled separately, technical card in the deep-dive.
+* New modules: `backend/technicals.py`, `backend/store.py`, `backend/alerts.py`, `backend/mvmr/{extras,backtest,scorecard}.py`. Tests: `python -m pytest tests`.
+

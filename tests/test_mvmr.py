@@ -9,7 +9,12 @@ from backend.mvmr import engine as E
 
 @pytest.fixture(autouse=True)
 def tmpdata(tmp_path, monkeypatch):
+    from backend import store
     monkeypatch.setattr(E, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(store, "DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MVMR_EXTRAS", "0")                 # no network calls (calendar/news/delivery) in unit tests
+    for k in ("SUPABASE_URL", "SUPABASE_SERVICE_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SMTP_HOST", "ALERT_EMAIL_TO"):
+        monkeypatch.delenv(k, raising=False)
 
 
 N = 800

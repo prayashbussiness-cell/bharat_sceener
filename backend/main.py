@@ -89,6 +89,8 @@ app.include_router(bqfv_router)
 
 # Momentum_vs_MeanReversion_Filter (Nifty 250; own engine, job state and cache) at /api/mvmr/*. See backend/mvmr/.
 app.include_router(mvmr_router)
+from backend.mvmr.api import start_scheduler  # noqa: E402  (optional daily auto-run: env MVMR_SCHEDULE=16:30)
+start_scheduler()
 
 # ---------------------------------------------------------------------------
 # In-memory job state (single worker process assumption - see README for
