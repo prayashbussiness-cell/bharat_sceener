@@ -37,6 +37,7 @@ from backend.pullback.api import router as pullback_router
 from backend.bqfv.api import router as bqfv_router
 from backend.mvmr.api import router as mvmr_router
 
+from backend.macd.api import router as macd_router
 from backend.gemini_summary import generate_commentary
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +83,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 # mounted at /api/pullback/*, separate from the MODES/job system above. See
 # backend/pullback/mount_snippet.py.
 app.include_router(pullback_router)
+app.include_router(macd_router)  # MACD zero-line scanner, page at /static/macd.html
 
 # Business Quality / Financial Health / Valuation screener (Nifty 250, own engine, job state and
 # cache at data/last_result_bqfv.json) mounted at /api/bqfv/*. See backend/bqfv/.

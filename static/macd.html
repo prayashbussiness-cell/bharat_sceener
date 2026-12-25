@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MACD Zero-Line Scanner</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#12151c;color:#ede8de;margin:0;padding:20px}
+a{color:#e3a73a} label{display:inline-block;margin:0 14px 10px 0}
+select,input,button{font:inherit;padding:8px;border-radius:3px;border:1px solid #2a2f3a}
+button{background:#e3a73a;color:#12151c;cursor:pointer}
+.wrap{overflow-x:auto} table{border-collapse:collapse;width:100%}
+th,td{padding:8px;border-bottom:1px solid #2a2f3a;text-align:left;white-space:nowrap}
+</style></head><body>
+<a href="/">&larr; Back</a><h1>MACD Zero-Line Scanner: Nifty 500</h1>
+<p>MACD(12,26,9) cross near zero, price on the right side of EMA 40, and (for up crosses) volume above its 20-candle average.</p>
+<label>Timeframe <select id="tf"><option value="1wk" data-b="2">Weekly</option><option value="1d" data-b="1">1 Day</option><option value="15m" data-b="0.3">15 Min</option><option value="3m" data-b="0.15">3 Min</option></select></label>
+<label>Cross <select id="dir"><option value="up">Up</option><option value="down">Down</option></select></label>
+<label>Near zero ±% <input id="band" type="number" step="0.05" min="0.05" max="20" value="2" style="width:80px"></label>
+<label>Within last candles <input id="look" type="number" min="1" max="10" value="1" style="width:60px"></label>
+<button id="go">Run scan</button>
+<p id="msg"></p><div class="wrap"><table id="out"></table></div>
+<script>
+const $=id=>document.getElementById(id);
+$('tf').onchange=()=>$('band').value=$('tf').selectedOptions[0].dataset.b;
+const cols=[['symbol','Symbol'],['name','Name'],['close','Close'],['macd_pct','MACD % of price'],['vol_x','Volume x'],['trigger','Trigger'],['stop','Stop'],['candle','Cross candle']];
+const esc=v=>String(v??'-').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+async function poll(){
+  const j=await (await fetch('/api/macd/status')).json();
+  if(j.status==='running'){$('msg').textContent='Scanning… '+j.progress+'%';return setTimeout(poll,2000);}
+  $('go').disabled=false;
+  if(j.status==='error'){$('msg').textContent='Scan failed: '+j.error;return;}
+  const r=j.result;if(!r)return;
+  $('msg').textContent=`${r.results.length} matches (${r.timeframe}, ${r.direction}). Data for ${r.scanned} of ${r.total} stocks. Latest closed candle: ${r.latest_candle}. Run at ${r.run_at}.`;
+  $('out').innerHTML=r.results.length?'<tr>'+cols.map(c=>'<th>'+c[1]+'</th>').join('')+'</tr>'+r.results.map(x=>'<tr>'+cols.map(c=>'<td>'+esc(x[c[0]])+'</td>').join('')+'</tr>').join(''):'';
+}
+$('go').onclick=async()=>{
+  $('go').disabled=true;$('out').innerHTML='';$('msg').textContent='Starting…';
+  const q=new URLSearchParams({timeframe:$('tf').value,direction:$('dir').value,band:$('band').value,lookback:$('look').value});
+  const res=await fetch('/api/macd/run?'+q,{method:'POST'});
+  if(!res.ok&&res.status!==409){$('go').disabled=false;$('msg').textContent='Check your inputs and try again.';return;}
+  poll();
+};
+</script></body></html>
