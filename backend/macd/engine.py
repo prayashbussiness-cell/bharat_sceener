@@ -51,12 +51,11 @@ def closed_bars(df, tf, now):
 
 def check(df, band, direction="up", lookback=1):
     """Return details if the newest qualifying cross passes every rule, else None."""
-    if len(df) < 80:
+    if len(df) < 35:
         return None
     c = df["Close"]
     macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
     sig = macd.ewm(span=9, adjust=False).mean()
-    ema40 = c.ewm(span=40, adjust=False).mean()
     vol_avg = df["Volume"].rolling(20).mean()
     s = 1 if direction == "up" else -1
     diff = (macd - sig) * s
@@ -65,11 +64,7 @@ def check(df, band, direction="up", lookback=1):
         if not (diff.iloc[i] > 0 and diff.iloc[i - 1] <= 0):
             continue
         dist = macd.iloc[i] / c.iloc[i] * 100
-        ok = (abs(dist) <= band
-              and (c.iloc[i] - ema40.iloc[i]) * s > 0
-              and (direction == "down" or df["Volume"].iloc[i] > vol_avg.iloc[i])
-              and diff.iloc[-1] > 0)  # cross has not reversed since
-        if not ok:
+        if not (abs(dist) <= band and diff.iloc[-1] > 0):  # near zero, cross not reversed
             return None
         swing = df["Low" if s == 1 else "High"].iloc[max(0, i - 9): i + 1]
         return {
@@ -78,7 +73,7 @@ def check(df, band, direction="up", lookback=1):
             "vol_x": round(float(df["Volume"].iloc[i] / vol_avg.iloc[i]), 2) if vol_avg.iloc[i] else None,
             "trigger": round(float(df["High" if s == 1 else "Low"].iloc[i]), 2),
             "stop": round(float(swing.min() if s == 1 else swing.max()), 2),
-            "candle": df.index[i].strftime("%d %b %Y" if band >= 1 else "%d %b %H:%M"),
+            "candle": df.index[i].strftime("%d %b %Y" if df.index[-1].hour == 0 else "%d %b %H:%M"),
             "bars_ago": ago,
         }
     return None
