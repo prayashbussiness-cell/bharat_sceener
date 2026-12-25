@@ -9,9 +9,9 @@ _lock = threading.Lock()
 _job = {"status": "idle", "progress": 0, "error": None, "result": None}
 
 
-def _run(tf, band, direction, lookback):
+def _run(tf, band, direction):
     try:
-        res = scan(tf, band, direction, lookback, lambda p: _job.update(progress=p))
+        res = scan(tf, band, direction, lambda p: _job.update(progress=p))
         _job.update(status="done", result=res)
     except Exception as e:
         _job.update(status="error", error=f"{type(e).__name__}: {e}")
@@ -19,7 +19,7 @@ def _run(tf, band, direction, lookback):
 
 @router.post("/run")
 def run(timeframe: str = "1wk", direction: str = Query("up", pattern="^(up|down)$"),
-        band: float | None = Query(None, gt=0, le=20), lookback: int = Query(1, ge=1, le=10)):
+        band: float | None = Query(None, gt=0, le=20)):
     if timeframe not in TIMEFRAMES:
         raise HTTPException(400, "timeframe must be one of " + ", ".join(TIMEFRAMES))
     with _lock:
@@ -27,7 +27,7 @@ def run(timeframe: str = "1wk", direction: str = Query("up", pattern="^(up|down)
             raise HTTPException(409, "A MACD scan is already running")
         _job.update(status="running", progress=0, error=None, result=None)
     band = band or TIMEFRAMES[timeframe]["band"]
-    threading.Thread(target=_run, args=(timeframe, band, direction, lookback), daemon=True).start()
+    threading.Thread(target=_run, args=(timeframe, band, direction), daemon=True).start()
     return {"started": True}
 
 

@@ -13,26 +13,33 @@ th,td{padding:8px;border-bottom:1px solid #2a2f3a;text-align:left;white-space:no
 <label>Timeframe <select id="tf"><option value="1wk" data-b="2">Weekly</option><option value="1d" data-b="1">1 Day</option><option value="15m" data-b="0.3">15 Min</option><option value="3m" data-b="0.15">3 Min</option></select></label>
 <label>Cross <select id="dir"><option value="up">Up</option><option value="down">Down</option></select></label>
 <label>Near zero ±% <input id="band" type="number" step="0.05" min="0.05" max="20" value="2" style="width:80px"></label>
-<label>Within last candles <input id="look" type="number" min="1" max="10" value="1" style="width:60px"></label>
+<label>Candles ago <select id="age"><option value="0-99999">All</option><option value="0-0">0 (freshest)</option><option value="1-3">1 to 3 (fresh)</option><option value="4-9">4 to 9</option><option value="10-99999">10 or more (old)</option></select></label>
 <button id="go">Run scan</button>
 <p id="msg"></p><div class="wrap"><table id="out"></table></div>
 <script>
 const $=id=>document.getElementById(id);
 $('tf').onchange=()=>$('band').value=$('tf').selectedOptions[0].dataset.b;
-const cols=[['symbol','Symbol'],['name','Name'],['close','Close'],['macd_pct','MACD % of price'],['vol_x','Volume x'],['trigger','Trigger'],['stop','Stop'],['candle','Cross candle']];
+const cols=[['symbol','Symbol'],['name','Name'],['close','Close'],['macd_pct','MACD % of price'],['vol_x','Volume x'],['trigger','Trigger'],['stop','Stop'],['candle','Cross candle'],['bars_ago','Candles ago']];
 const esc=v=>String(v??'-').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+let last=null;
+function show(){
+  if(!last)return;
+  const [lo,hi]=$('age').value.split('-').map(Number);
+  const rows=last.results.filter(x=>x.bars_ago>=lo&&x.bars_ago<=hi);
+  $('msg').textContent=`${rows.length} shown of ${last.results.length} matches (${last.timeframe}, ${last.direction}). Data for ${last.scanned} of ${last.total} stocks. Latest closed candle: ${last.latest_candle}. Run at ${last.run_at}.`;
+  $('out').innerHTML=rows.length?'<tr>'+cols.map(c=>'<th>'+c[1]+'</th>').join('')+'</tr>'+rows.map(x=>'<tr>'+cols.map(c=>'<td>'+esc(x[c[0]])+'</td>').join('')+'</tr>').join(''):'';
+}
+$('age').onchange=show;
 async function poll(){
   const j=await (await fetch('/api/macd/status')).json();
   if(j.status==='running'){$('msg').textContent='Scanning… '+j.progress+'%';return setTimeout(poll,2000);}
   $('go').disabled=false;
   if(j.status==='error'){$('msg').textContent='Scan failed: '+j.error;return;}
-  const r=j.result;if(!r)return;
-  $('msg').textContent=`${r.results.length} matches (${r.timeframe}, ${r.direction}). Data for ${r.scanned} of ${r.total} stocks. Latest closed candle: ${r.latest_candle}. Run at ${r.run_at}.`;
-  $('out').innerHTML=r.results.length?'<tr>'+cols.map(c=>'<th>'+c[1]+'</th>').join('')+'</tr>'+r.results.map(x=>'<tr>'+cols.map(c=>'<td>'+esc(x[c[0]])+'</td>').join('')+'</tr>').join(''):'';
+  last=j.result;show();
 }
 $('go').onclick=async()=>{
-  $('go').disabled=true;$('out').innerHTML='';$('msg').textContent='Starting…';
-  const q=new URLSearchParams({timeframe:$('tf').value,direction:$('dir').value,band:$('band').value,lookback:$('look').value});
+  $('go').disabled=true;last=null;$('out').innerHTML='';$('msg').textContent='Starting…';
+  const q=new URLSearchParams({timeframe:$('tf').value,direction:$('dir').value,band:$('band').value});
   const res=await fetch('/api/macd/run?'+q,{method:'POST'});
   if(!res.ok&&res.status!==409){$('go').disabled=false;$('msg').textContent='Check your inputs and try again.';return;}
   poll();

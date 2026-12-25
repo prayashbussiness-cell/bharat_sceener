@@ -49,8 +49,8 @@ def closed_bars(df, tf, now):
     return df[done]
 
 
-def check(df, band, direction="up", lookback=1):
-    """Return details if the newest qualifying cross passes every rule, else None."""
+def check(df, band, direction="up"):
+    """Return details if the latest cross still holds and was near zero, else None."""
     if len(df) < 35:
         return None
     c = df["Close"]
@@ -59,7 +59,7 @@ def check(df, band, direction="up", lookback=1):
     vol_avg = df["Volume"].rolling(20).mean()
     s = 1 if direction == "up" else -1
     diff = (macd - sig) * s
-    for ago in range(lookback):
+    for ago in range(len(df) - 1):
         i = len(df) - 1 - ago
         if not (diff.iloc[i] > 0 and diff.iloc[i - 1] <= 0):
             continue
@@ -79,7 +79,7 @@ def check(df, band, direction="up", lookback=1):
     return None
 
 
-def scan(tf, band, direction, lookback, progress=lambda p: None):
+def scan(tf, band, direction, progress=lambda p: None):
     cfg = TIMEFRAMES[tf]
     names = load_nifty500()
     symbols = list(names)
@@ -98,7 +98,7 @@ def scan(tf, band, direction, lookback, progress=lambda p: None):
                 continue
             with_data += 1
             latest = max(latest or df.index[-1], df.index[-1])
-            hit = check(df, band, direction, lookback)
+            hit = check(df, band, direction)
             if hit:
                 hits.append({"symbol": sym, "name": names[sym], **hit})
         progress(min(100, round((start + len(batch)) * 100 / len(symbols))))
